@@ -302,3 +302,108 @@ def test_scim_validation_lifecycle_and_fail_closed_edge_cases():
         {"sub_id": {"format": "scim", "uri": "/McpServers/srv-open"}, "events": {sa.EVENT_DELETE: {}}}
     )
     assert "srv-open" not in store.servers
+
+    # Malformed schemas/nested fields raise ScimValidationError (never raw KeyError/AttributeError)
+    for bad_srv in (
+        {"schemas": sa.SCHEMA_MCP_SERVER, "id": "s2", "displayName": "X", "endpoint": "https://x.com", "active": True},
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s2", "displayName": "X", "endpoint": "https://x.com", "active": True, "lifecycleState": "active"},
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s2", "displayName": "X", "endpoint": "https://x.com", "active": True, "consumers": [{"type": "Agent"}]},
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s2", "displayName": "X", "endpoint": "https://x.com", "active": True, "approvedTools": [{}]},
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s2", "displayName": "X", "endpoint": "https://x.com", "active": True, "authorizationServers": ["http://insecure.example"]},
+    ):
+        with pytest.raises(sa.ScimValidationError):
+            sa.parse_mcp_server(bad_srv)
+
+    # Full SCIM URL SET + McpToolGroup deactivation/activation + fail-closed PRM on inactive/unknown servers
+    store.upsert_server(
+        {
+            "schemas": [sa.SCHEMA_MCP_SERVER],
+            "id": "srv-prm",
+            "displayName": "PRM Server",
+            "endpoint": "https://prm.example.com/mcp",
+            "protectedResource": "https://prm.example.com/mcp",
+            "consumers": [{"value": "agent-1", "type": "Agent"}],
+            "active": True,
+        }
+    )
+    store.upsert_tool_group(
+        {
+            "schemas": [sa.SCHEMA_MCP_TOOL_GROUP],
+            "id": "grp-live",
+            "displayName": "Live Group",
+            "active": True,
+            "tools": [{"server": "srv-prm"}],
+            "members": [{"value": "grp-agent", "type": "Agent"}],
+        }
+    )
+    store.apply_set_event(
+        {
+            "sub_id": {"format": "scim", "uri": "https://scim.example.com/v2/McpToolGroups/grp-live"},
+            "events": {sa.EVENT_DEACTIVATE: {}},
+        }
+    )
+    assert not store.evaluate_invocation(server_id="srv-prm", tool_name="t", principal_ids=["grp-agent"]).allowed
+    store.patch_tool_group(
+        "grp-live",
+        {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": [{"op": "Replace", "path": "active", "value": True}]},
+    )
+    assert store.evaluate_invocation(server_id="srv-prm", tool_name="t", principal_ids=["grp-agent"]).allowed
+
+    store.apply_set_event(
+        {
+            "sub_id": {"format": "scim", "uri": "https://scim.example.com/v2/McpServers/srv-prm"},
+            "events": {sa.EVENT_DEACTIVATE: {}},
+        }
+    )
+    with pytest.raises(sa.ScimPolicyDeniedError):
+        store.verify_protected_resource_metadata("srv-prm", {"resource": "https://prm.example.com/mcp"})
+    with pytest.raises(sa.ScimPolicyDeniedError):
+        store.verify_protected_resource_metadata("unknown-srv", {"resource": "https://prm.example.com/mcp"})
+
+    # Remaining array/object type guards & McpToolGroup SET activate/delete coverage
+    for bad_srv2 in (
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s3", "displayName": "X", "endpoint": "https://x.com", "active": True, "consumers": "bad"},
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s3", "displayName": "X", "endpoint": "https://x.com", "active": True, "consumers": ["bad"]},
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s3", "displayName": "X", "endpoint": "https://x.com", "active": True, "authorizationServers": "https://x.com"},
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s3", "displayName": "X", "endpoint": "https://x.com", "active": True, "approvedTools": "bad"},
+        {"schemas": [sa.SCHEMA_MCP_SERVER], "id": "s3", "displayName": "X", "endpoint": "https://x.com", "active": True, "approvedTools": ["bad"]},
+    ):
+        with pytest.raises(sa.ScimValidationError):
+            sa.parse_mcp_server(bad_srv2)
+
+    for bad_grp in (
+        {"schemas": [sa.SCHEMA_MCP_TOOL_GROUP], "id": "g2", "displayName": "G", "active": True, "tools": "bad"},
+        {"schemas": [sa.SCHEMA_MCP_TOOL_GROUP], "id": "g2", "displayName": "G", "active": True, "tools": ["bad"]},
+        {"schemas": [sa.SCHEMA_MCP_TOOL_GROUP], "id": "g2", "displayName": "G", "active": True, "tools": [{"name": "x"}]},
+    ):
+        with pytest.raises(sa.ScimValidationError):
+            sa.parse_mcp_tool_group(bad_grp)
+
+    for bad_patch in (
+        {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": "bad"},
+        {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": ["bad"]},
+        {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": [{"op": "replace", "path": "lifecycleState", "value": "bad"}]},
+        {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": [{"op": "replace", "path": "lifecycleState", "value": {"state": "bogus"}}]},
+    ):
+        with pytest.raises(sa.ScimValidationError):
+            store.patch_server("d27b5c14", bad_patch)
+
+    with pytest.raises(sa.ScimValidationError):
+        store.patch_tool_group("missing", {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": []})
+    with pytest.raises(sa.ScimValidationError):
+        store.patch_tool_group("grp-live", {"schemas": ["wrong"], "Operations": []})
+    with pytest.raises(sa.ScimValidationError):
+        store.patch_tool_group("grp-live", {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": "bad"})
+    with pytest.raises(sa.ScimValidationError):
+        store.patch_tool_group("grp-live", {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": ["bad"]})
+    with pytest.raises(sa.ScimValidationError):
+        store.patch_tool_group("grp-live", {"schemas": [sa.SCHEMA_PATCH_OP], "Operations": [{"op": "replace", "path": "active", "value": "yes"}]})
+
+    store.apply_set_event({"sub_id": {"uri": "/McpToolGroups/grp-live"}, "events": {sa.EVENT_ACTIVATE: {}}})
+    assert store.tool_groups["grp-live"].active is True
+    store.apply_set_event({"sub_id": {"uri": "/McpToolGroups/grp-live"}, "events": {sa.EVENT_DELETE: {}}})
+    assert "grp-live" not in store.tool_groups
+    store.apply_set_event({"sub_id": {"uri": "/Users/ignored"}, "events": {sa.EVENT_DELETE: {}}})
+    # Open / unpinned / unsupported-algo tool branches
+    store.upsert_server({"schemas": [sa.SCHEMA_MCP_SERVER], "id": "srv-unpinned", "displayName": "U", "endpoint": "https://u.example.com/mcp", "active": True})
+    assert store.evaluate_invocation(server_id="srv-unpinned", tool_name="any", principal_ids=["p"]).allowed

@@ -138,21 +138,40 @@ class EligibilityDecision:
     granted_via: str
 
 
-def _parse_principals(items: Optional[Sequence[Mapping[str, Any]]]) -> Tuple[PrincipalRef, ...]:
-    return tuple(
-        PrincipalRef(
-            value=str(entry["value"]),
-            principal_type=entry.get("type"),
-            display_name=entry.get("displayName"),
+def _parse_principals(items: Optional[Any], field_name: str = "principals") -> Tuple[PrincipalRef, ...]:
+    if items is None:
+        return ()
+    if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+        raise ScimValidationError(f"Attribute '{field_name}' MUST be an array.")
+    parsed: list[PrincipalRef] = []
+    for entry in items:
+        if not isinstance(entry, Mapping):
+            raise ScimValidationError(f"Each '{field_name}' item MUST be an object.")
+        val = str(entry.get("value", "")).strip()
+        if not val:
+            raise ScimValidationError(f"Each '{field_name}' item MUST contain non-empty 'value'.")
+        parsed.append(
+            PrincipalRef(
+                value=val,
+                principal_type=entry.get("type"),
+                display_name=entry.get("displayName"),
+            )
         )
-        for entry in (items or ())
+    return tuple(parsed)
+
+
+def _has_schema(payload: Mapping[str, Any], expected_schema: str) -> bool:
+    schemas = payload.get("schemas")
+    return (
+        isinstance(schemas, Sequence)
+        and not isinstance(schemas, (str, bytes))
+        and expected_schema in schemas
     )
 
 
 def parse_mcp_server(payload: Mapping[str, Any]) -> McpServerRecord:
     """Parse and strictly validate a SCIM 2.0 McpServer resource payload."""
-    schemas = payload.get("schemas", [])
-    if SCHEMA_MCP_SERVER not in schemas:
+    if not _has_schema(payload, SCHEMA_MCP_SERVER):
         raise ScimValidationError(f"Missing required schema URI '{SCHEMA_MCP_SERVER}'.")
 
     server_id = str(payload.get("id", "")).strip()
@@ -171,6 +190,8 @@ def parse_mcp_server(payload: Mapping[str, Any]) -> McpServerRecord:
     lifecycle_reason: Optional[str] = None
     if "lifecycleState" in payload and payload["lifecycleState"] is not None:
         lc = payload["lifecycleState"]
+        if not isinstance(lc, Mapping):
+            raise ScimValidationError("Attribute 'lifecycleState' MUST be an object.")
         lifecycle_state = str(lc.get("state", "")).strip()
         lifecycle_reason = lc.get("reason")
         if lifecycle_state not in VALID_LIFECYCLE_STATES:
@@ -203,12 +224,34 @@ def parse_mcp_server(payload: Mapping[str, Any]) -> McpServerRecord:
     if namespace is not None and not NAMESPACE_RE.match(str(namespace)):
         raise ScimValidationError(f"Invalid namespace {namespace!r} (Section 4.2).")
 
-    consumers = _parse_principals(payload.get("consumers"))
-    approved_tools = tuple(
-        ApprovedToolRecord(value=str(t["value"]), digest=t.get("digest"))
-        for t in (payload.get("approvedTools") or ())
-    )
-    auth_servers = tuple(str(a) for a in (payload.get("authorizationServers") or ()))
+    raw_auth_servers = payload.get("authorizationServers")
+    if raw_auth_servers is not None and (
+        not isinstance(raw_auth_servers, Sequence) or isinstance(raw_auth_servers, (str, bytes))
+    ):
+        raise ScimValidationError("Attribute 'authorizationServers' MUST be an array.")
+    auth_servers_list: list[str] = []
+    for auth_srv in (raw_auth_servers or ()):
+        auth_uri = str(auth_srv).strip()
+        validate_https_url(auth_uri, "authorizationServers", allow_fragment=False)
+        auth_servers_list.append(auth_uri)
+
+    raw_approved = payload.get("approvedTools")
+    if raw_approved is not None and (
+        not isinstance(raw_approved, Sequence) or isinstance(raw_approved, (str, bytes))
+    ):
+        raise ScimValidationError("Attribute 'approvedTools' MUST be an array.")
+    approved_list: list[ApprovedToolRecord] = []
+    for tool_item in (raw_approved or ()):
+        if not isinstance(tool_item, Mapping):
+            raise ScimValidationError("Each 'approvedTools' entry MUST be an object.")
+        tval = str(tool_item.get("value", "")).strip()
+        if not tval:
+            raise ScimValidationError("Each 'approvedTools' entry MUST contain non-empty 'value'.")
+        approved_list.append(ApprovedToolRecord(value=tval, digest=tool_item.get("digest")))
+
+    consumers = _parse_principals(payload.get("consumers"), field_name="consumers")
+    approved_tools = tuple(approved_list)
+    auth_servers = tuple(auth_servers_list)
 
     return McpServerRecord(
         server_id=server_id,
@@ -229,8 +272,7 @@ def parse_mcp_server(payload: Mapping[str, Any]) -> McpServerRecord:
 
 def parse_mcp_tool_group(payload: Mapping[str, Any]) -> McpToolGroupRecord:
     """Parse and strictly validate a SCIM 2.0 McpToolGroup resource payload."""
-    schemas = payload.get("schemas", [])
-    if SCHEMA_MCP_TOOL_GROUP not in schemas:
+    if not _has_schema(payload, SCHEMA_MCP_TOOL_GROUP):
         raise ScimValidationError(f"Missing required schema URI '{SCHEMA_MCP_TOOL_GROUP}'.")
 
     group_id = str(payload.get("id", "")).strip()
@@ -240,16 +282,23 @@ def parse_mcp_tool_group(payload: Mapping[str, Any]) -> McpToolGroupRecord:
     if "active" not in payload or not isinstance(payload["active"], bool):
         raise ScimValidationError("Attribute 'active' MUST be a boolean.")
 
-    raw_tools = payload.get("tools") or []
-    if not raw_tools:
+    raw_tools = payload.get("tools")
+    if not raw_tools or not isinstance(raw_tools, Sequence) or isinstance(raw_tools, (str, bytes)):
         raise ScimValidationError(
             "Attribute 'tools' is REQUIRED and non-empty on McpToolGroup (Section 5.2)."
         )
 
-    tools = tuple(
-        ToolGroupEntry(server_id=str(t["server"]), tool_name=t.get("name")) for t in raw_tools
-    )
-    members = _parse_principals(payload.get("members"))
+    parsed_tools: list[ToolGroupEntry] = []
+    for tool_item in raw_tools:
+        if not isinstance(tool_item, Mapping):
+            raise ScimValidationError("Each McpToolGroup 'tools' entry MUST be an object.")
+        srv_ref = str(tool_item.get("server", "")).strip()
+        if not srv_ref:
+            raise ScimValidationError("Each McpToolGroup 'tools' entry MUST contain 'server'.")
+        parsed_tools.append(ToolGroupEntry(server_id=srv_ref, tool_name=tool_item.get("name")))
+
+    tools = tuple(parsed_tools)
+    members = _parse_principals(payload.get("members"), field_name="members")
 
     return McpToolGroupRecord(
         group_id=group_id,
@@ -292,7 +341,7 @@ class ScimMcpGovernanceStore:
         """Apply RFC 7644 PatchOp updates to active and lifecycleState attributes."""
         if server_id not in self.servers:
             raise ScimValidationError(f"Unknown McpServer '{server_id}'.")
-        if SCHEMA_PATCH_OP not in patch_payload.get("schemas", []):
+        if not _has_schema(patch_payload, SCHEMA_PATCH_OP):
             raise ScimValidationError(f"Missing PatchOp schema '{SCHEMA_PATCH_OP}'.")
 
         cur = self.servers[server_id]
@@ -306,8 +355,13 @@ class ScimMcpGovernanceStore:
         new_lc_reason = cur.lifecycle_reason
         explicit_lc = False
 
-        for op in patch_payload.get("Operations", []):
-            if op.get("op") != "replace":
+        raw_ops = patch_payload.get("Operations") or []
+        if not isinstance(raw_ops, Sequence) or isinstance(raw_ops, (str, bytes)):
+            raise ScimValidationError("Attribute 'Operations' MUST be an array.")
+        for op in raw_ops:
+            if not isinstance(op, Mapping):
+                raise ScimValidationError("Each PATCH operation MUST be an object.")
+            if str(op.get("op", "")).lower() != "replace":
                 continue
             path = op.get("path")
             val = op.get("value")
@@ -354,31 +408,85 @@ class ScimMcpGovernanceStore:
         self.servers[server_id] = updated
         return updated
 
+    def patch_tool_group(
+        self,
+        group_id: str,
+        patch_payload: Mapping[str, Any],
+    ) -> McpToolGroupRecord:
+        """Apply RFC 7644 PatchOp updates to McpToolGroup active status."""
+        if group_id not in self.tool_groups:
+            raise ScimValidationError(f"Unknown McpToolGroup '{group_id}'.")
+        if not _has_schema(patch_payload, SCHEMA_PATCH_OP):
+            raise ScimValidationError(f"Missing PatchOp schema '{SCHEMA_PATCH_OP}'.")
+        cur = self.tool_groups[group_id]
+        new_active = cur.active
+        raw_ops = patch_payload.get("Operations") or []
+        if not isinstance(raw_ops, Sequence) or isinstance(raw_ops, (str, bytes)):
+            raise ScimValidationError("Attribute 'Operations' MUST be an array.")
+        for op in raw_ops:
+            if not isinstance(op, Mapping):
+                raise ScimValidationError("Each PATCH operation MUST be an object.")
+            if str(op.get("op", "")).lower() != "replace":
+                continue
+            if op.get("path") == "active":
+                val = op.get("value")
+                if not isinstance(val, bool):
+                    raise ScimValidationError("PATCH 'active' value MUST be boolean.")
+                new_active = val
+        updated = McpToolGroupRecord(
+            group_id=cur.group_id,
+            display_name=cur.display_name,
+            active=new_active,
+            tools=cur.tools,
+            members=cur.members,
+        )
+        self.tool_groups[group_id] = updated
+        return updated
+
     def apply_set_event(self, set_payload: Mapping[str, Any]) -> None:
         """Handle RFC 9967 SCIM Security Event Tokens (Section 7)."""
         sub_uri = str((set_payload.get("sub_id") or {}).get("uri", ""))
         events = set_payload.get("events") or {}
-        if not sub_uri.startswith("/McpServers/"):
-            return
-        server_id = sub_uri.split("/McpServers/", 1)[1]
-        if EVENT_DELETE in events:
-            self.servers.pop(server_id, None)
-        elif EVENT_DEACTIVATE in events and server_id in self.servers:
-            self.patch_server(
-                server_id,
-                {
-                    "schemas": [SCHEMA_PATCH_OP],
-                    "Operations": [{"op": "replace", "path": "active", "value": False}],
-                },
-            )
-        elif EVENT_ACTIVATE in events and server_id in self.servers:
-            self.patch_server(
-                server_id,
-                {
-                    "schemas": [SCHEMA_PATCH_OP],
-                    "Operations": [{"op": "replace", "path": "active", "value": True}],
-                },
-            )
+        if "/McpServers/" in sub_uri:
+            server_id = sub_uri.split("/McpServers/", 1)[1].strip("/")
+            if EVENT_DELETE in events:
+                self.servers.pop(server_id, None)
+            elif EVENT_DEACTIVATE in events and server_id in self.servers:
+                self.patch_server(
+                    server_id,
+                    {
+                        "schemas": [SCHEMA_PATCH_OP],
+                        "Operations": [{"op": "replace", "path": "active", "value": False}],
+                    },
+                )
+            elif EVENT_ACTIVATE in events and server_id in self.servers:
+                self.patch_server(
+                    server_id,
+                    {
+                        "schemas": [SCHEMA_PATCH_OP],
+                        "Operations": [{"op": "replace", "path": "active", "value": True}],
+                    },
+                )
+        elif "/McpToolGroups/" in sub_uri:
+            group_id = sub_uri.split("/McpToolGroups/", 1)[1].strip("/")
+            if EVENT_DELETE in events:
+                self.tool_groups.pop(group_id, None)
+            elif EVENT_DEACTIVATE in events and group_id in self.tool_groups:
+                self.patch_tool_group(
+                    group_id,
+                    {
+                        "schemas": [SCHEMA_PATCH_OP],
+                        "Operations": [{"op": "replace", "path": "active", "value": False}],
+                    },
+                )
+            elif EVENT_ACTIVATE in events and group_id in self.tool_groups:
+                self.patch_tool_group(
+                    group_id,
+                    {
+                        "schemas": [SCHEMA_PATCH_OP],
+                        "Operations": [{"op": "replace", "path": "active", "value": True}],
+                    },
+                )
 
     def upsert_tool_group(self, payload: Mapping[str, Any]) -> McpToolGroupRecord:
         """Create or update a validated McpToolGroup resource."""
@@ -393,7 +501,11 @@ class ScimMcpGovernanceStore:
     ) -> None:
         """Section 6.4: Compare RFC 9728 Protected Resource Metadata with McpServer record."""
         srv = self.servers.get(server_id)
-        if not srv or not srv.protected_resource:
+        if srv is None or not srv.active:
+            raise ScimPolicyDeniedError(
+                f"McpServer '{server_id}' is inactive or unknown during RFC 9728 verification (Section 6.1/6.4)."
+            )
+        if not srv.protected_resource:
             return
         if prm_document.get("resource") != srv.protected_resource:
             raise ScimPolicyDeniedError(
