@@ -39,7 +39,8 @@ except ImportError:
 
 
 @pytest.mark.skipif(not HAS_ENTERPRISE_ADAPTERS, reason="enterprise-adapters not installed")
-def test_cross_repo_governance_lifecycle_end_to_end() -> None:
+def test_cross_repo_governance_lifecycle_end_to_end(monkeypatch) -> None:
+    monkeypatch.setenv("FABRIC_SIGNING_KEY", "test-cross-repo-signing-key")
     """Validate full flow across Knowledge Fabric evidence, Intent planning, and Adapter execution."""
     # 1. Evidence package retrieved from Knowledge Fabric
     kf_evidence_package = {

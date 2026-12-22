@@ -222,7 +222,8 @@ def test_cryptographic_approval_signing_and_verification() -> None:
     )
 
 
-def test_signed_approval_token_dataclass() -> None:
+def test_signed_approval_token_dataclass(monkeypatch) -> None:
+    monkeypatch.setenv("FABRIC_SIGNING_KEY", "test-approval-dataclass-signing-key")
     """SignedApprovalToken dataclass computes signature and validates correctly."""
     token = SignedApprovalToken(
         approval_id="appr_01",

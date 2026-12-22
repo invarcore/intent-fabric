@@ -15,36 +15,23 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
-import warnings
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 
-_DEFAULT_DEV_KEY = "fabric-insecure-dev-hmac-key-change-in-production"
-
-
 def get_signing_key(override_key: str | None = None) -> bytes:
-    """Retrieve the HMAC signing key from parameter, environment, or default.
+    """Retrieve the HMAC signing key from parameter or FABRIC_SIGNING_KEY environment variable.
 
-    In production/staging environments, FABRIC_SIGNING_KEY is strictly required.
-    In local development, an insecure default is permitted with a loud warning.
+    Fails closed across all environments when no signing key is configured.
     """
     if override_key:
         return override_key.encode("utf-8")
     env_key = os.environ.get("FABRIC_SIGNING_KEY", "")
     if env_key:
         return env_key.encode("utf-8")
-    env = os.environ.get("FABRIC_ENV", os.environ.get("ENVIRONMENT", "development")).lower()
-    if env in ("production", "prod", "staging"):
-        raise ValueError(
-            "FABRIC_SIGNING_KEY environment variable is required in production/staging environments."
-        )
-    warnings.warn(
-        "Using insecure default HMAC signing key. Set FABRIC_SIGNING_KEY in production.",
-        UserWarning,
-        stacklevel=2,
+    raise ValueError(
+        "FABRIC_SIGNING_KEY environment variable or explicit secret_key is required."
     )
-    return _DEFAULT_DEV_KEY.encode("utf-8")
 
 
 def _lp(value: str) -> str:
@@ -83,31 +70,15 @@ def canonical_approval_payload(
     reviewer: str,
     timestamp: str,
 ) -> bytes:
-    """Create a deterministic canonical byte string representing an approval decision.
-
-    Rejects delimiter characters ('|' in fields; ',' or '|' in step_ids) and control
-    characters so the cross-repo v1 wire format stays strictly injective and compatible
-    with enterprise execution adapters. Use ``canonical_approval_payload_v2`` for
-    unrestricted UTF-8 fields.
-    """
-    norm_decision = decision.strip().lower()
-    norm_reviewer = reviewer.strip()
-    norm_timestamp = timestamp.strip()
-    for field_name, val in (
-        ("approval_id", approval_id),
-        ("plan_id", plan_id),
-        ("decision", norm_decision),
-        ("reviewer", norm_reviewer),
-        ("timestamp", norm_timestamp),
-    ):
-        if any(ch in val for ch in ("|", "\r", "\n", "\x00")):
-            raise ValueError(f"Forbidden delimiter/control character in approval field '{field_name}'")
-    for step_id in step_ids:
-        if any(ch in step_id for ch in (",", "|", "\r", "\n", "\x00")):
-            raise ValueError("Forbidden delimiter/control character in approval step_id")
-    sorted_steps = ",".join(sorted(step_ids))
-    canonical_str = f"{approval_id}|{plan_id}|{sorted_steps}|{norm_decision}|{norm_reviewer}|{norm_timestamp}"
-    return canonical_str.encode("utf-8")
+    """Create a collision-free length-prefixed canonical byte string (v2) for an approval decision."""
+    return canonical_approval_payload_v2(
+        approval_id=approval_id,
+        plan_id=plan_id,
+        step_ids=step_ids,
+        decision=decision,
+        reviewer=reviewer,
+        timestamp=timestamp,
+    )
 
 
 def compute_approval_signature(

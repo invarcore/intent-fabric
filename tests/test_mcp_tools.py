@@ -59,7 +59,8 @@ def test_mcp_tools_end_to_end() -> None:
     assert simulation["payload"]["no_external_side_effects"] is True
 
 
-def test_mcp_evaluate_intent_valid_evidence(client):
+def test_mcp_evaluate_intent_valid_evidence(client, monkeypatch):
+    monkeypatch.setenv("FABRIC_SIGNING_KEY", "test-mcp-eval-signing-key")
     """Evaluating valid evidence through FastMCP returns is_authorized=True and signed token."""
     uri = "docs/rules.md"
     content = "Standard access permitted"
@@ -120,7 +121,8 @@ def test_mcp_evaluate_intent_tampered_fails(client):
     assert result["execution_token"] is None
 
 
-def test_mcp_evaluate_intent_replay_fails(client):
+def test_mcp_evaluate_intent_replay_fails(client, monkeypatch):
+    monkeypatch.setenv("FABRIC_SIGNING_KEY", "test-mcp-eval-signing-key")
     """Replay of consumed retrieval_id through FastMCP fails closed."""
     uri = "docs/policy.md"
     content = "Read access approved"
@@ -157,7 +159,8 @@ def test_mcp_evaluate_intent_replay_fails(client):
     assert second_res["execution_token"] is None
 
 
-def test_evaluate_governed_intent_direct():
+def test_evaluate_governed_intent_direct(monkeypatch):
+    monkeypatch.setenv("FABRIC_SIGNING_KEY", "test-mcp-eval-signing-key")
     """Direct execution of evaluate_governed_intent returns expected dictionary shape."""
     uri = "docs/guide.md"
     content = "Help guidelines"

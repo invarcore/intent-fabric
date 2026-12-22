@@ -289,7 +289,8 @@ def test_verify_evidence_provenance_legacy_and_edge_cases():
 # =========================================================================
 # 3. Approvals & Signing Edge Cases
 # =========================================================================
-def test_signed_execution_token_and_verification():
+def test_signed_execution_token_and_verification(monkeypatch):
+    monkeypatch.setenv("FABRIC_SIGNING_KEY", "test-exec-token-signing-key")
     # Test __post_init__ auto signature generation
     token = SignedExecutionToken(
         plan_id="plan_xyz",
@@ -393,7 +394,8 @@ def test_mcp_run_server():
         assert mock_server.run.called
 
 
-def test_mcp_tools_simulate_and_sign():
+def test_mcp_tools_simulate_and_sign(monkeypatch):
+    monkeypatch.setenv("FABRIC_SIGNING_KEY", "test-mcp-simulate-sign-key")
     tools = IntentFabricMCPTools()
 
     # simulate_plan with policy_decision=None (auto-evaluate)

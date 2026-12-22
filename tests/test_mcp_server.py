@@ -46,6 +46,7 @@ def test_create_mcp_server_registers_expected_tools(monkeypatch) -> None:
 
 
 def test_mcp_server_tools_execute_end_to_end(monkeypatch) -> None:
+    monkeypatch.setenv("FABRIC_SIGNING_KEY", "test-mcp-server-signing-key")
     fastmcp_module = ModuleType("mcp.server.fastmcp")
     fastmcp_module.FastMCP = _FakeFastMCP
     monkeypatch.setitem(__import__("sys").modules, "mcp.server.fastmcp", fastmcp_module)

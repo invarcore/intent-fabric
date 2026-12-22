@@ -132,24 +132,42 @@ def test_canonical_approval_payload_injective_against_delimiters(a1, a2, b1, b2)
 
 
 def test_canonical_approval_payload_v1_rejects_delimiter_injection():
-    with pytest.raises(ValueError, match="Forbidden delimiter"):
-        canonical_approval_payload(
-            approval_id="a|b",
-            plan_id="c",
-            step_ids=["s1"],
-            decision="approved",
-            reviewer="r",
-            timestamp="2026-12-22T00:00:00+00:00",
-        )
-    with pytest.raises(ValueError, match="Forbidden delimiter"):
-        canonical_approval_payload(
-            approval_id="a",
-            plan_id="b",
-            step_ids=["s1,s2"],
-            decision="approved",
-            reviewer="r",
-            timestamp="2026-12-22T00:00:00+00:00",
-        )
+    # Unified v2 length-prefixed format handles delimiters without collision or error
+    p1 = canonical_approval_payload(
+        approval_id="a|b",
+        plan_id="c",
+        step_ids=["s1"],
+        decision="approved",
+        reviewer="r",
+        timestamp="2026-12-22T00:00:00+00:00",
+    )
+    p2 = canonical_approval_payload(
+        approval_id="a",
+        plan_id="b|c",
+        step_ids=["s1"],
+        decision="approved",
+        reviewer="r",
+        timestamp="2026-12-22T00:00:00+00:00",
+    )
+    assert p1 != p2
+
+    p3 = canonical_approval_payload(
+        approval_id="a",
+        plan_id="b",
+        step_ids=["s1,s2"],
+        decision="approved",
+        reviewer="r",
+        timestamp="2026-12-22T00:00:00+00:00",
+    )
+    p4 = canonical_approval_payload(
+        approval_id="a",
+        plan_id="b",
+        step_ids=["s1", "s2"],
+        decision="approved",
+        reviewer="r",
+        timestamp="2026-12-22T00:00:00+00:00",
+    )
+    assert p3 != p4
 
 
 def test_token_signer_checks_tenant_and_ttl():
