@@ -300,19 +300,54 @@ class GovernedPolicyExecutor:
         require_model_version: bool,
     ) -> Any:
         """Executes a registered tool under policy governance and cryptographic constraints."""
-        # 1. Policy check
+        # 1. Policy check (fail closed — never swallow TypeError to bypass policy evaluation)
         evaluate_fn: Any = getattr(self.policy_engine, "evaluate", None)
         if callable(evaluate_fn):
-            try:
-                tool_decision: Any = evaluate_fn(
-                    tool_name=tool_name, tool_args=tool_args, context=context
+            if isinstance(self.policy_engine, PolicyEngine):
+                from intent_fabric.models import ActionContract, PlanStep
+
+                synthetic_plan = Plan(
+                    plan_id=f"tool-dispatch-{tool_name}",
+                    intent_id="direct-tool-dispatch",
+                    summary=f"Direct governed dispatch of {tool_name}",
+                    steps=[
+                        PlanStep(
+                            step_id="step_1",
+                            title=tool_name,
+                            description=f"Invoke tool {tool_name}",
+                            action_contract=ActionContract(
+                                contract_id=f"contract-{tool_name}",
+                                action_type=tool_name,
+                                target=tool_name,
+                                intent=f"Direct tool dispatch: {tool_name}",
+                                simulated=False,
+                                parameters=dict(tool_args),
+                                justification="governed_direct_dispatch",
+                            ),
+                        )
+                    ],
                 )
+                plan_decision = self.policy_engine.evaluate(synthetic_plan)
+                if plan_decision.decision != PolicyDecisionType.ALLOW:
+                    reason = (
+                        plan_decision.reasons[0]
+                        if plan_decision.reasons
+                        else f"Policy decision '{plan_decision.decision.value}' blocked '{tool_name}'"
+                    )
+                    raise PermissionError(reason)
+            else:
+                try:
+                    tool_decision: Any = evaluate_fn(
+                        tool_name=tool_name, tool_args=tool_args, context=context
+                    )
+                except TypeError as exc:
+                    raise PermissionError(
+                        f"Policy engine failed to evaluate tool '{tool_name}': {exc}"
+                    ) from exc
                 if hasattr(tool_decision, "allowed") and not getattr(tool_decision, "allowed"):
                     raise PermissionError(
                         getattr(tool_decision, "reason", "Policy rejected tool execution")
                     )
-            except TypeError:
-                pass
 
         # 2. Fail-closed Etude gate
         if self.require_pinned and self.etude_registry is not None:

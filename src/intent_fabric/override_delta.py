@@ -210,17 +210,38 @@ def verify_override_lineage_receipt(
     secret_key: str,
 ) -> bool:
     key_bytes = _validate_secret_key(secret_key)
-    expected_mac = hmac.new(key_bytes, receipt.canonical_payload_bytes, hashlib.sha256).hexdigest()
+    recomputed_obj = {
+        "actor_id": length_prefixed_utf8(receipt.actor_id),
+        "approved_args_digest": receipt.approved_args_digest,
+        "overrides": [
+            {
+                "approved_value": o.approved_value,
+                "json_path": length_prefixed_utf8(o.json_path),
+                "override_kind": o.override_kind,
+                "proposed_value": o.proposed_value,
+            }
+            for o in receipt.overrides
+        ],
+        "proposed_args_digest": receipt.proposed_args_digest,
+        "reviewer_id": length_prefixed_utf8(receipt.reviewer_id),
+        "tool_name": length_prefixed_utf8(receipt.tool_name),
+        "v": "intent-fabric-override-v2",
+    }
+    recomputed_canon = rfc8785_canonical_bytes(recomputed_obj)
+    expected_mac = hmac.new(key_bytes, recomputed_canon, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected_mac.lower(), receipt.hmac_signature.lower())
 
 
 def _apply_rule_to_leaf(rule: Dict[str, Any], ov: ParameterOverrideEntry) -> None:
-    if ov.override_kind == "VALUE_CLAMPED" and isinstance(ov.approved_value, (int, float)):
+    is_num = isinstance(ov.approved_value, (int, float)) and not isinstance(
+        ov.approved_value, bool
+    )
+    if ov.override_kind == "VALUE_CLAMPED" and is_num:
         current_max = rule.get("maximum")
         rule["maximum"] = (
             min(current_max, ov.approved_value) if current_max is not None else ov.approved_value
         )
-    elif ov.override_kind == "VALUE_RAISED_MIN" and isinstance(ov.approved_value, (int, float)):
+    elif ov.override_kind == "VALUE_RAISED_MIN" and is_num:
         current_min = rule.get("minimum")
         rule["minimum"] = (
             max(current_min, ov.approved_value) if current_min is not None else ov.approved_value
@@ -268,6 +289,8 @@ def synthesize_json_schema_patch(
             )
         for ov in rec.overrides:
             segments = [s for s in ov.json_path.split(".")[1:] if s]
+            if not segments:
+                continue
             cursor = root_schema["properties"]
             for seg in segments[:-1]:
                 node = cursor.setdefault(seg, {"type": "object", "properties": {}})

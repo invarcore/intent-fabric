@@ -75,7 +75,7 @@ Enterprise engineering and security leaders want the productivity of autonomous 
 | **Brittle Prompt Guardrails**: Safety rules are embedded in natural language system prompts (*"Please do not delete data"*), easily bypassed by jailbreaks. | **Out-of-Band YAML Policy Engine**: Hard deterministic evaluation rules with glob patterns, priority weighting, and hot-reloading that evaluate actions independently of the LLM. |
 | **Binary All-or-Nothing Execution**: If an action is risky, the entire agent run crashes or blindly proceeds without oversight. | **Human-in-the-Loop Approval Packages**: Generates structured, tamper-evident approval requests (`requires_approval`) routed to human reviewers in Slack, Jira, or the Visual Admin Console. |
 | **Vulnerable to Indirect Prompt Injection**: Adversarial text hidden inside retrieved documents hijacks the agent's planning logic. | **XML Evidence Sandboxing**: Strict evidence boundaries (`<retrieved_evidence>`) isolate untrusted data from instructions, backed by syntax sanitization (`^[a-zA-Z0-9_.:-]{1,128}$`). |
-| **Tamper-Evident Auditability & Non-Repudiation** | No cryptographic proof of who authorized a production state mutation. | **Ed25519 Asymmetric Non-Repudiation & HMAC-SHA256 Keyed Integrity**: Approval decisions and locks support symmetric HMAC-SHA256 verification and Ed25519 asymmetric signatures for non-repudiation. |
+| **Tamper-Evident Auditability** | **HMAC-SHA256 Keyed Integrity**: Approval decisions and locks support constant-time symmetric HMAC-SHA256 verification (not asymmetric non-repudiation across untrusted key-holders). |
 | **Vendor Lock-In**: Frameworks tie planning loops to proprietary cloud APIs. | **Local & Multi-Cloud Planner Support**: Runs locally and privately with Ollama (Llama 3, Mistral), with drop-in support for OpenRouter (free tier & multi-model routing), OpenAI, Gemini, and Azure AI Foundry. |
 
 ---
@@ -129,9 +129,9 @@ flowchart TB
 
 ---
 
-## Cryptographic Keyed Integrity (HMAC-SHA256) & Asymmetric Non-Repudiation (Ed25519)
+## Cryptographic Keyed Integrity (HMAC-SHA256)
 
-When an action requires human review, Intent Fabric generates a structured `ApprovalPackage`. Once approved by an authorized reviewer, a keyed HMAC-SHA256 integrity signature (or an Ed25519 asymmetric signature when multi-party non-repudiation is required) is generated:
+When an action requires human review, Intent Fabric generates a structured `ApprovalPackage`. Once approved by an authorized reviewer, a keyed HMAC-SHA256 integrity signature is generated:
 
 ```json
 {
@@ -147,7 +147,7 @@ When an action requires human review, Intent Fabric generates a structured `Appr
 }
 ```
 
-Downstream enterprise execution adapters verify this cryptographic token before committing any mutative state changes, guaranteeing keyed authenticity and tamper-evident auditability (use Ed25519 when non-repudiation is required across organizational boundaries).
+Downstream enterprise execution adapters verify this cryptographic token before committing any mutative state changes, guaranteeing keyed authenticity and tamper-evident auditability between components sharing the signing key.
 
 ---
 
@@ -208,44 +208,33 @@ except InterAgentAuthError as e:
 
 ---
 
-## ✍️ OverrideDelta & Human-in-the-Loop Policy Synthesis
+## ✍️ Override Lineage Receipts & JSON Schema Patch Synthesis
 
-When human reviewers modify agent-generated parameters (e.g. reducing a refund amount from \$500 to \$100, or constraining a CIDR block), `intent-fabric` captures this delta as an `OverrideDelta` and automatically synthesizes reusable declarative YAML policies and JSON Schema Draft 2020-12 rules:
+When human reviewers modify agent-generated parameters (e.g. reducing a refund amount from \$500 to \$100, or stripping leading CLI flags), `intent-fabric` captures this delta as a signed `OverrideLineageReceipt` and deterministically compiles a JSON Schema Draft 2020-12 constraint patch:
 
 ```python
-from intent_fabric.override_delta import OverrideDelta, synthesize_intent_policy
-
-# 1. Track parameter deviations between agent proposal and human approval
-delta = OverrideDelta(
-    action="issue_refund",
-    original_parameters={"user_id": "usr_991", "amount": 500.0, "currency": "USD"},
-    approved_parameters={"user_id": "usr_991", "amount": 100.0, "currency": "USD"},
-    reviewer="compliance_lead@company.com",
-    justification="Tier-1 autonomous refund ceiling is $100.00",
+from intent_fabric.override_delta import (
+    create_override_lineage_receipt,
+    verify_override_lineage_receipt,
+    synthesize_json_schema_patch,
 )
 
-# 2. Synthesize declarative YAML policy rule and JSON Schema constraint
-synthesized_yaml = synthesize_intent_policy(
-    delta,
-    rule_name="auto_synthesized_refund_ceiling",
-    priority=80,
+# 1. Capture parameter deviations between agent proposal and human approval
+receipt = create_override_lineage_receipt(
+    tool_name="issue_refund",
+    actor_id="agent:billing-bot",
+    reviewer_id="compliance_lead@company.com",
+    proposed_args={"user_id": "usr_991", "amount": 500.0, "currency": "USD"},
+    approved_args={"user_id": "usr_991", "amount": 100.0, "currency": "USD"},
+    secret_key="production-hmac-key",
 )
-print(synthesized_yaml)
-```
 
-Generated policy output:
-```yaml
-# Auto-synthesized from human override by compliance_lead@company.com
-rules:
-  - name: auto_synthesized_refund_ceiling
-    action_pattern: "issue_refund"
-    decision: "requires_approval"
-    priority: 80
-    conditions:
-      amount:
-        operator: "gt"
-        value: 100.0
-    reason: "Tier-1 autonomous refund ceiling is $100.00"
+# 2. Verify receipt authenticity (recomputes canonical bytes from receipt fields)
+assert verify_override_lineage_receipt(receipt, secret_key="production-hmac-key")
+
+# 3. Synthesize a single-tool JSON Schema Draft 2020-12 constraint patch
+schema_patch = synthesize_json_schema_patch([receipt], expected_tool_name="issue_refund")
+print(schema_patch)
 ```
 
 ---

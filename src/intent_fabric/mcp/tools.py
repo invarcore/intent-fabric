@@ -22,7 +22,6 @@ from intent_fabric.compaction_lock import (
 from intent_fabric.contracts.batched_dag import (
     BatchedDAGToken,
     DAGStepSpec,
-    ReadbackState,
     verify_and_execute_batched_dag,
 )
 from intent_fabric.etude_lock import (
@@ -295,7 +294,7 @@ class IntentFabricMCPTools:
         compaction_lock: CompactionConstraintLock | None = None,
         compaction_signing_key: str | bytes | None = None,
         observed_model_version: str | None = None,
-        require_model_version: bool = False,
+        require_model_version: bool = True,
     ) -> dict[str, Any]:
         """Evaluates an agent intent goal against cryptographically verified evidence."""
         return evaluate_governed_intent(
@@ -337,21 +336,12 @@ class IntentFabricMCPTools:
             signature=str(token_payload["signature"]),
         )
 
-        handlers = tool_handlers or {}
-        full_registry: dict[str, Any] = {}
-        for s in token.ordered_steps:
-            if s.tool_name in handlers:
-                full_registry[s.tool_name] = handlers[s.tool_name]
-            else:
-                full_registry[s.tool_name] = lambda args, prev: (
-                    ReadbackState.CONFIRMED,
-                    {"executed": True, "tool": s.tool_name, "args": args},
-                )
+        handlers = dict(tool_handlers) if tool_handlers else {}
 
         report = verify_and_execute_batched_dag(
             token=token,
             secret_key=secret_key,
-            tool_A_registry=full_registry,
+            tool_A_registry=handlers,
             expected_tenant_id=expected_tenant_id,
             consumed_token_ids=self._consumed_dag_token_ids,
         )
@@ -386,7 +376,7 @@ def evaluate_governed_intent(
     compaction_lock: CompactionConstraintLock | None = None,
     compaction_signing_key: str | bytes | None = None,
     observed_model_version: str | None = None,
-    require_model_version: bool = False,
+    require_model_version: bool = True,
 ) -> dict[str, Any]:
     """Evaluates an agent intent goal against cryptographically verified evidence.
 

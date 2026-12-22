@@ -32,6 +32,14 @@ class PolicyEngine:
         self._loader = PolicyRuleLoader(rules_path=rules_path)
 
     def evaluate(self, plan: Plan) -> PolicyDecision:
+        if not plan.steps:
+            return PolicyDecision(
+                plan_id=plan.plan_id,
+                decision=PolicyDecisionType.REQUIRES_APPROVAL,
+                reasons=["Empty plan has no steps to authorize; defaulting to requires_approval."],
+                requires_approval=True,
+            )
+
         ruleset = self._loader.get()
         reasons: list[str] = []
         worst = RuleDecision.ALLOW

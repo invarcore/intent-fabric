@@ -163,10 +163,13 @@ def test_mcp_server_tools_execute_end_to_end(monkeypatch) -> None:
         "dag_digest": minted_dag.dag_digest,
         "signature": minted_dag.signature,
     }
+    from intent_fabric.contracts.batched_dag import ReadbackState
+
     dag_exec_res = tools["execute_batched_dag"](
         token_payload=dag_payload,
         secret_key=dag_secret.decode("utf-8"),
         expected_tenant_id="tenant_1",
+        tool_handlers={"echo_tool": lambda args, prev: (ReadbackState.CONFIRMED, {"echo": args})},
     )
     assert dag_exec_res["tool"] == "execute_batched_dag"
     assert dag_exec_res["payload"]["final_status"] == "CONFIRMED"

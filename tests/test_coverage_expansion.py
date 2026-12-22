@@ -333,11 +333,11 @@ def test_policy_loader_env_and_exceptions(tmp_path, monkeypatch):
     loader_env = PolicyRuleLoader()
     assert len(loader_env.get().rules) == 1
 
-    # Corrupt YAML falls back to defaults
+    # Corrupt YAML fails closed instead of silently falling back to defaults
     corrupt_file = tmp_path / "corrupt.yaml"
     corrupt_file.write_text("rules: [this is unclosed yaml", encoding="utf-8")
-    loader_corrupt = PolicyRuleLoader(corrupt_file)
-    assert len(loader_corrupt.get().rules) > 1  # Loaded default rules
+    with pytest.raises(ValueError, match="Failed to load policy rules"):
+        PolicyRuleLoader(corrupt_file)
 
     # OSError on stat keeps last loaded
     mock_path = MagicMock(spec=Path)
@@ -498,9 +498,8 @@ rules:
     reloaded_ruleset = custom_loader.get()
     assert any(r.action_pattern == "reloaded_*" for r in reloaded_ruleset.rules)
 
-    # 4. Loader with invalid yaml falls back to default
+    # 4. Loader with invalid yaml fails closed
     bad_yaml = tmp_path / "bad.yaml"
     bad_yaml.write_text("invalid: [yaml: :")
-    bad_loader = PolicyRuleLoader(rules_path=bad_yaml)
-    bad_ruleset = bad_loader.get()
-    assert len(bad_ruleset.rules) > 0
+    with pytest.raises(ValueError, match="Failed to load policy rules"):
+        PolicyRuleLoader(rules_path=bad_yaml)

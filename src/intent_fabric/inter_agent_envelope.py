@@ -90,9 +90,18 @@ class ReplayNonceLedger:
                 )
 
             if operator.ge(len(self._nonces), self._max_capacity):
-                raise InterAgentAuthError(
-                    "INV-04 Rate Limit: Nonce ledger capacity exhausted; cannot evict unexpired nonces"
-                )
+                # Sweep all expired nonces so a single long-TTL head entry cannot block eviction
+                expired_keys = [k for k, exp in self._nonces.items() if operator.le(exp, now_s)]
+                for k in expired_keys:
+                    del self._nonces[k]
+                if expired_keys:
+                    self._order = collections.deque(
+                        (k, exp) for k, exp in self._order if self._nonces.get(k) == exp
+                    )
+                if operator.ge(len(self._nonces), self._max_capacity):
+                    raise InterAgentAuthError(
+                        "INV-04 Rate Limit: Nonce ledger capacity exhausted; cannot evict unexpired nonces"
+                    )
 
             expiry = now_s + ttl_s
             self._nonces[norm_nonce] = expiry
@@ -160,7 +169,18 @@ def verify_inter_agent_envelope(
     max_clock_skew_s: float = 5.0,
 ) -> bool:
     key_bytes = _validate_secret_key(secret_key)
-    expected_mac = hmac.new(key_bytes, envelope.canonical_bytes, hashlib.sha256).hexdigest()
+    recomputed_payload = {
+        "arguments_digest": length_prefixed_utf8(envelope.arguments_digest),
+        "caller_agent_id": length_prefixed_utf8(envelope.caller_agent_id),
+        "issued_at_epoch_s": round(float(envelope.issued_at_epoch_s), 3),
+        "max_ttl_s": round(float(envelope.max_ttl_s), 3),
+        "session_nonce": length_prefixed_utf8(envelope.session_nonce),
+        "target_agent_id": length_prefixed_utf8(envelope.target_agent_id),
+        "tool_name": length_prefixed_utf8(envelope.tool_name),
+        "v": "intent-fabric-asi07-v1",
+    }
+    recomputed_canon = rfc8785_canonical_bytes(recomputed_payload)
+    expected_mac = hmac.new(key_bytes, recomputed_canon, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected_mac.lower(), envelope.hmac_signature.lower()):
         raise InterAgentAuthError("ASI07 violation: envelope HMAC signature verification failed")
 

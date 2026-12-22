@@ -48,9 +48,10 @@ class PolicyRule:
         """Return True if this rule applies to the given action_type and context."""
         if not fnmatch.fnmatch(action_type, self.action_pattern):
             return False
-        if self.conditions and intent_metadata:
+        if self.conditions:
+            meta = intent_metadata or {}
             for key, expected in self.conditions.items():
-                if str(intent_metadata.get(key, "")) != expected:
+                if key not in meta or str(meta.get(key, "")) != expected:
                     return False
         return True
 

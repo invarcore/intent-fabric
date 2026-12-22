@@ -129,20 +129,29 @@ class PolicyRuleLoader:
         return self._ruleset
 
     def _load(self) -> None:
-        if self._path is not None and self._path.exists():
+        if self._path is not None:
+            if not self._path.exists():
+                raise FileNotFoundError(
+                    f"Explicit policy rules file does not exist: '{self._path}'"
+                )
             try:
                 st = self._path.stat()
                 raw = yaml.safe_load(self._path.read_text(encoding="utf-8"))
-                raw_rules = raw.get("rules", []) if isinstance(raw, dict) else []
-                rules = _parse_rules(raw_rules)
+                if not isinstance(raw, dict) or not isinstance(raw.get("rules"), list):
+                    raise ValueError(
+                        f"Policy rules file '{self._path}' must contain a top-level 'rules' list."
+                    )
+                rules = _parse_rules(raw["rules"])
                 self._ruleset = PolicyRuleSet(rules=rules)
                 self._last_mtime = st.st_mtime
                 self._last_sig = (st.st_mtime_ns, st.st_size)
                 return
-            except Exception:
-                pass  # fall through to defaults on any parse error
+            except Exception as exc:
+                raise ValueError(
+                    f"Failed to load policy rules from '{self._path}': {exc}"
+                ) from exc
 
-        # Use built-in defaults
+        # Use built-in defaults only when no explicit policy file is configured
         self._ruleset = PolicyRuleSet(rules=_parse_rules(_DEFAULT_RULES))
         self._last_mtime = time.monotonic()
         self._last_sig = None
